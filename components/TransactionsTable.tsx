@@ -3,7 +3,7 @@
 import { useMemo, useState } from "react";
 import { CATEGORY_NAMES, categoryKind } from "@/lib/categories";
 import { money, prettyDate } from "@/lib/format";
-import type { Transaction } from "@/lib/types";
+import type { ViewTransaction } from "@/lib/types";
 
 const PAGE = 50;
 
@@ -11,7 +11,7 @@ export default function TransactionsTable({
   txns,
   onCategoryChange,
 }: {
-  txns: Transaction[];
+  txns: ViewTransaction[];
   onCategoryChange: (id: string, category: string) => void;
 }) {
   const [query, setQuery] = useState("");
@@ -85,6 +85,14 @@ export default function TransactionsTable({
               <tr key={t.id} className="border-b border-hairline last:border-b-0">
                 <td className="whitespace-nowrap px-3 py-2 text-xs text-ink-2">
                   {prettyDate(t.date)}
+                  {t.shift && (
+                    <span
+                      title={`${t.shift.note}\nOriginal posting date ${prettyDate(t.shift.from)} → adjusted to ${prettyDate(t.shift.to)}`}
+                      className="ml-1.5 cursor-help rounded border border-baseline px-1 text-[10px] text-muted"
+                    >
+                      ⇠{t.shift.reason === "payroll" ? "7d" : "2bd"}
+                    </span>
+                  )}
                 </td>
                 <td className="max-w-[220px] px-3 py-2">
                   <span className="block truncate text-ink" title={t.memo || t.description}>

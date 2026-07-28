@@ -50,6 +50,19 @@ const STRUCTURAL_RULES: {
   credit?: boolean;
   category: string;
 }[] = [
+  // Housecall Pro runs both sides of this business through the same bank
+  // descriptor family, and the bank's category column is wrong on all of it:
+  // payouts arrive labelled "Wages", payroll leaves labelled "Account
+  // Transfer Out" (which would bucket employee wages as money moved between
+  // the owner's own accounts). Direction separates them — payouts are always
+  // credits, payroll and the software subscription always debits.
+  { pattern: /^\s*hcp\s+payroll\b/i, credit: false, category: "Payroll Expenses" },
+  { pattern: /^\s*housecall\s+pro\b/i, credit: true, category: "Customer Payments" },
+  {
+    pattern: /^\s*housecall\s+pros?\b/i,
+    credit: false,
+    category: "Software & Subscriptions",
+  },
   { pattern: /venmo\s*-?\s*cashout/i, category: "Customer Payments" },
   { pattern: /transfer (to|from) .*business/i, category: "Internal Transfer" },
   { pattern: /overdraft transfer/i, category: "Internal Transfer" },
@@ -167,6 +180,27 @@ const KEYWORD_RULES: [RegExp, string][] = [
     "Fees & Charges",
   ],
 ];
+
+/**
+ * The structural-rule verdict alone, or null if no rule claims this row.
+ * Exposed so already-imported data can be migrated when these rules change:
+ * they outrank the bank's category by design, so re-applying them to stored
+ * rows is safe in a way that a full re-categorize (which would need the raw
+ * bank category, no longer retained) is not.
+ */
+export function structuralCategory(
+  description: string,
+  amount: number,
+  memo?: string,
+): string | null {
+  const text = `${description} ${memo ?? ""}`;
+  const isCredit = amount > 0;
+  for (const rule of STRUCTURAL_RULES) {
+    if (rule.credit !== undefined && rule.credit !== isCredit) continue;
+    if (rule.pattern.test(text)) return rule.category;
+  }
+  return null;
+}
 
 /**
  * Categorize a transaction. Order: structural rules (they beat everything,
