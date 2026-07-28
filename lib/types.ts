@@ -15,6 +15,29 @@ export interface Transaction {
   memo?: string;
 }
 
+export type ShiftReason = "payroll" | "customer-payment";
+
+/** Why and how far the adjusted view moved a transaction off its posting date. */
+export interface SettlementShift {
+  reason: ShiftReason;
+  /** The bank's posting date. */
+  from: string;
+  /** When the economic activity actually happened. */
+  to: string;
+  /** Human explanation, shown on hover in the transactions table. */
+  note: string;
+}
+
+/**
+ * A transaction projected for display. `date` is whichever date the current
+ * view aggregates on, so analytics need no changes; `postedDate` always holds
+ * the bank's posting date, and the stored rows are never mutated.
+ */
+export interface ViewTransaction extends Transaction {
+  postedDate: string;
+  shift: SettlementShift | null;
+}
+
 export interface ImportResult {
   added: Transaction[];
   duplicates: number;

@@ -123,10 +123,14 @@ export function resolvePeriod(preset: PeriodPreset, anchor: string, earliest: st
   }
 }
 
-export function inRange(t: Transaction, r: DateRange): boolean {
+export function inRange(t: Pick<Transaction, "date">, r: DateRange): boolean {
   return t.date >= r.start && t.date <= r.end;
 }
 
-export function filterByRange(txns: Transaction[], r: DateRange): Transaction[] {
+/** Generic so callers passing view-layer rows keep their richer type. */
+export function filterByRange<T extends Pick<Transaction, "date">>(
+  txns: T[],
+  r: DateRange
+): T[] {
   return txns.filter((t) => inRange(t, r));
 }

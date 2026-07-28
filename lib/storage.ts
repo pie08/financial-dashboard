@@ -2,6 +2,23 @@ import type { Transaction } from "./types";
 
 const TXNS_KEY = "fd.transactions.v1";
 const OVERRIDES_KEY = "fd.categoryOverrides.v1";
+const VIEW_MODE_KEY = "fd.viewMode.v1";
+
+/** "real" = raw bank posting dates, "adjusted" = settlement-shifted dates. */
+export type ViewMode = "real" | "adjusted";
+
+export function loadViewMode(): ViewMode {
+  if (typeof window === "undefined") return "real";
+  return window.localStorage.getItem(VIEW_MODE_KEY) === "adjusted" ? "adjusted" : "real";
+}
+
+export function saveViewMode(mode: ViewMode): void {
+  try {
+    window.localStorage.setItem(VIEW_MODE_KEY, mode);
+  } catch {
+    // best effort
+  }
+}
 
 export function loadTransactions(): Transaction[] {
   if (typeof window === "undefined") return [];
@@ -49,6 +66,27 @@ export function saveOverrides(overrides: Record<string, string>): void {
 export function clearAll(): void {
   window.localStorage.removeItem(TXNS_KEY);
   window.localStorage.removeItem(OVERRIDES_KEY);
+}
+
+/**
+ * Bring already-imported rows up to date with the current structural rules,
+ * so a rule fix (e.g. payroll no longer counting as an internal transfer)
+ * reaches data imported before it. User-set categories are left alone.
+ * Returns the same array reference when nothing changed.
+ */
+export function applyStructuralRules(
+  txns: Transaction[],
+  structural: (t: Transaction) => string | null
+): Transaction[] {
+  let changed = false;
+  const next = txns.map((t) => {
+    if (t.categorySource === "user") return t;
+    const category = structural(t);
+    if (!category || category === t.category) return t;
+    changed = true;
+    return { ...t, category, categorySource: "auto" as const };
+  });
+  return changed ? next : txns;
 }
 
 /**

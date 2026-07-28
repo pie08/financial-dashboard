@@ -9,21 +9,28 @@ import {
   latestDate,
   periodComparison,
 } from "@/lib/analytics";
+import { structuralCategory } from "@/lib/categories";
 import { prettyDate } from "@/lib/format";
 import { parseBankCsv } from "@/lib/parseCsv";
 import { filterByRange, resolvePeriod, type PeriodPreset, PERIOD_PRESETS } from "@/lib/period";
+import { applySettlement, countShifted } from "@/lib/settlement";
 import {
   clearAll,
   loadOverrides,
   loadTransactions,
+  applyStructuralRules,
+  loadViewMode,
   mergeTransactions,
   saveOverrides,
   saveTransactions,
+  saveViewMode,
+  type ViewMode,
 } from "@/lib/storage";
 import type { Transaction } from "@/lib/types";
 import ChartCard from "./ChartCard";
 import PeriodFilter from "./PeriodFilter";
 import PersonalPaymentsCard from "./PersonalPaymentsCard";
+import SettingsMenu from "./SettingsMenu";
 import StatTiles from "./StatTiles";
 import TransactionsTable from "./TransactionsTable";
 import BalanceChart from "./charts/BalanceChart";
@@ -37,17 +44,26 @@ export default function Dashboard() {
   const [hydrated, setHydrated] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [preset, setPreset] = useState<PeriodPreset>("this-month");
+  const [viewMode, setViewMode] = useState<ViewMode>("real");
   const fileInput = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     // localStorage is client-only, so state must hydrate in an effect to
-    // match the server-rendered empty state first.
+    // match the server-rendered empty state first. Stored rows are re-run
+    // through the categorizer so rule fixes (e.g. payroll no longer counting
+    // as an internal transfer) reach data imported before the fix.
+    const stored = loadTransactions();
+    const fresh = applyStructuralRules(stored, (t) =>
+      structuralCategory(t.description, t.amount, t.memo)
+    );
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    setTxns(loadTransactions());
+    setTxns(fresh);
+    if (fresh !== stored) saveTransactions(fresh);
     const saved = window.localStorage.getItem(PERIOD_KEY);
     if (saved && PERIOD_PRESETS.some((p) => p.id === saved)) {
       setPreset(saved as PeriodPreset);
     }
+    setViewMode(loadViewMode());
     setHydrated(true);
   }, []);
 
@@ -58,6 +74,11 @@ export default function Dashboard() {
     } catch {
       // best effort
     }
+  }, []);
+
+  const changeViewMode = useCallback((mode: ViewMode) => {
+    setViewMode(mode);
+    saveViewMode(mode);
   }, []);
 
   const importText = useCallback((csvText: string, sourceName: string) => {
@@ -117,28 +138,39 @@ export default function Dashboard() {
     });
   }, []);
 
+  // Every panel except liquid funds aggregates on the view layer, so the
+  // adjusted toggle reaches all of them without touching stored rows.
+  const viewTxns = useMemo(
+    () => applySettlement(txns, viewMode === "adjusted"),
+    [txns, viewMode]
+  );
+  const shiftedCount = useMemo(() => countShifted(viewTxns), [viewTxns]);
+
   const period = useMemo(() => {
-    const anchor = latestDate(txns);
+    const anchor = latestDate(viewTxns);
     if (!anchor) return null;
-    return resolvePeriod(preset, anchor, earliestDate(txns)!);
-  }, [txns, preset]);
+    return resolvePeriod(preset, anchor, earliestDate(viewTxns)!);
+  }, [viewTxns, preset]);
 
   const inPeriod = useMemo(
-    () => (period ? filterByRange(txns, period.current) : []),
-    [txns, period]
+    () => (period ? filterByRange(viewTxns, period.current) : []),
+    [viewTxns, period]
   );
   const comparison = useMemo(
-    () => (period ? periodComparison(txns, period) : null),
-    [txns, period]
+    () => (period ? periodComparison(viewTxns, period) : null),
+    [viewTxns, period]
   );
   const series = useMemo(
-    () => (period ? bucketedSeries(txns, period.current, period.granularity) : []),
-    [txns, period]
+    () => (period ? bucketedSeries(viewTxns, period.current, period.granularity) : []),
+    [viewTxns, period]
   );
   const slices = useMemo(
-    () => (period ? categoryBreakdown(txns, period.current) : []),
-    [txns, period]
+    () => (period ? categoryBreakdown(viewTxns, period.current) : []),
+    [viewTxns, period]
   );
+  // Deliberately built from raw posting dates: this is the actual cash in the
+  // account, and it is anchored to the bank's own balance column. Shifting it
+  // would draw a balance curve that never existed.
   const balance = useMemo(() => {
     const full = balanceSeries(txns);
     if (!period) return full;
@@ -156,6 +188,7 @@ export default function Dashboard() {
   }, [txns]);
 
   const byLabel = period ? `by ${period.granularity} · ${period.current.label}` : "";
+  const adjusted = viewMode === "adjusted";
 
   return (
     <div
@@ -184,20 +217,23 @@ export default function Dashboard() {
             e.target.value = "";
           }}
         />
-        <button
-          onClick={() => fileInput.current?.click()}
-          className="rounded-lg bg-ink px-3.5 py-2 text-sm font-medium text-page hover:opacity-90"
-        >
-          Import CSV
-        </button>
-        {txns.length > 0 && (
+        {/* Kept together and right-aligned so the Settings panel, which anchors
+            to its button's right edge, stays on screen when the header wraps. */}
+        <div className="ml-auto flex items-center gap-3">
           <button
-            onClick={handleClear}
-            className="rounded-lg border border-hairline px-3.5 py-2 text-sm text-ink-2 hover:text-ink"
+            onClick={() => fileInput.current?.click()}
+            className="rounded-lg bg-ink px-3.5 py-2 text-sm font-medium text-page hover:opacity-90"
           >
-            Clear data
+            Import CSV
           </button>
-        )}
+          <SettingsMenu
+            viewMode={viewMode}
+            onViewModeChange={changeViewMode}
+            shiftedCount={shiftedCount}
+            onClear={handleClear}
+            canClear={txns.length > 0}
+          />
+        </div>
       </header>
 
       {notice && (
@@ -235,7 +271,18 @@ export default function Dashboard() {
         </div>
       ) : (
         <div className="space-y-4">
-          <PeriodFilter value={preset} onChange={changePreset} />
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+            <PeriodFilter value={preset} onChange={changePreset} />
+            {adjusted && (
+              <span
+                className="rounded-full border border-baseline px-2.5 py-1 text-xs text-ink-2"
+                title="Payroll shifted back 7 days; Housecall Pro and Stripe deposits back 2 business days."
+              >
+                ⇠ Adjusted dates
+                {shiftedCount > 0 ? ` · ${shiftedCount} moved` : " · none match"}
+              </span>
+            )}
+          </div>
 
           {comparison && <StatTiles comparison={comparison} />}
           {comparison && <PersonalPaymentsCard comparison={comparison} />}
@@ -265,7 +312,9 @@ export default function Dashboard() {
               subtitle={
                 balance.relative
                   ? "Running total of imported transactions (export had no balance column)"
-                  : `End-of-day account balance · ${period?.current.label}`
+                  : `End-of-day account balance · ${period?.current.label}${
+                      adjusted ? " · always posting dates" : ""
+                    }`
               }
             >
               <BalanceChart points={balance.points} />
