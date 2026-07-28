@@ -20,6 +20,11 @@ export const PERIOD_PRESETS: { id: PeriodPreset; label: string }[] = [
   { id: "all", label: "All" },
 ];
 
+/** Presets that step through history; "all" is a single fixed window. */
+export function isSteppable(preset: PeriodPreset): boolean {
+  return preset !== "all";
+}
+
 export type Granularity = "day" | "week" | "month";
 
 export interface DateRange {
@@ -30,97 +35,145 @@ export interface DateRange {
 
 export interface Period {
   preset: PeriodPreset;
+  /** 0 = the period containing the newest transaction, -1 = the one before it. */
+  offset: number;
   current: DateRange;
   /** Equal-length span immediately before `current`, so comparisons are fair.
-   *  A partial month compares against the same day-span of the prior month. */
+   *  A partial period compares against the same day-span of the one before. */
   previous: DateRange | null;
   granularity: Granularity;
 }
+
+const pad = (n: number) => String(n).padStart(2, "0");
 
 function range(start: string, end: string): DateRange {
   return { start, end, label: rangeLabel(start, end) };
 }
 
+/** Shift a (year, 1-based month) pair by whole months. */
+function addMonths(y: number, m: number, delta: number): [number, number] {
+  const total = y * 12 + (m - 1) + delta;
+  return [Math.floor(total / 12), (total % 12) + 1];
+}
+
+/**
+ * A calendar month `delta` months back from the anchor's month. The month
+ * containing the anchor is shown to-date; any earlier month is shown whole,
+ * and its comparison is the equal-length span in the month before it.
+ */
+function monthPeriod(anchor: string, delta: number): Omit<Period, "preset" | "offset"> {
+  const [y, m, d] = anchor.split("-").map(Number);
+  const [ty, tm] = addMonths(y, m, delta);
+  const start = `${ty}-${pad(tm)}-01`;
+  const lastDay = delta === 0 ? d : daysInMonth(ty, tm);
+  const end = `${ty}-${pad(tm)}-${pad(lastDay)}`;
+
+  const [py, pm] = addMonths(ty, tm, -1);
+  const prevDay = Math.min(lastDay, daysInMonth(py, pm));
+  return {
+    current: range(start, end),
+    previous: range(`${py}-${pad(pm)}-01`, `${py}-${pad(pm)}-${pad(prevDay)}`),
+    granularity: "day",
+  };
+}
+
+/** A rolling window of `span` days ending `offset` windows back from the anchor. */
+function rollingPeriod(
+  anchor: string,
+  span: number,
+  offset: number,
+  granularity: Granularity
+): Omit<Period, "preset" | "offset"> {
+  const end = addDays(anchor, offset * span);
+  const start = addDays(end, -(span - 1));
+  return {
+    current: range(start, end),
+    previous: range(addDays(start, -span), addDays(end, -span)),
+    granularity,
+  };
+}
+
 /**
  * Resolve a preset into concrete date ranges, anchored to the newest
- * transaction (so an older export still shows data, and a half-elapsed month
- * is only compared against the same slice of the month before).
+ * transaction (so an older export still shows data). `offset` steps backwards
+ * through history: 0 is the newest period, -1 the one before it.
  */
-export function resolvePeriod(preset: PeriodPreset, anchor: string, earliest: string): Period {
-  const [y, m, d] = anchor.split("-").map(Number);
+export function resolvePeriod(
+  preset: PeriodPreset,
+  anchor: string,
+  earliest: string,
+  offset = 0
+): Period {
+  const base = { preset, offset };
 
   switch (preset) {
     case "this-week": {
-      const start = weekStartOf(anchor);
+      const start = addDays(weekStartOf(anchor), offset * 7);
+      // The newest week is partial; older weeks are shown Monday to Sunday.
+      const end = offset === 0 ? anchor : addDays(start, 6);
       return {
-        preset,
-        current: range(start, anchor),
-        previous: range(addDays(start, -7), addDays(anchor, -7)),
+        ...base,
+        current: range(start, end),
+        previous: range(addDays(start, -7), addDays(end, -7)),
         granularity: "day",
       };
     }
-    case "this-month": {
-      const start = `${anchor.slice(0, 7)}-01`;
-      const py = m === 1 ? y - 1 : y;
-      const pm = m === 1 ? 12 : m - 1;
-      const prevDay = Math.min(d, daysInMonth(py, pm));
-      const pmStr = String(pm).padStart(2, "0");
-      return {
-        preset,
-        current: range(start, anchor),
-        previous: range(`${py}-${pmStr}-01`, `${py}-${pmStr}-${String(prevDay).padStart(2, "0")}`),
-        granularity: "day",
-      };
-    }
-    case "last-month": {
-      const py = m === 1 ? y - 1 : y;
-      const pm = m === 1 ? 12 : m - 1;
-      const ppy = pm === 1 ? py - 1 : py;
-      const ppm = pm === 1 ? 12 : pm - 1;
-      const pmStr = String(pm).padStart(2, "0");
-      const ppmStr = String(ppm).padStart(2, "0");
-      return {
-        preset,
-        current: range(`${py}-${pmStr}-01`, `${py}-${pmStr}-${String(daysInMonth(py, pm)).padStart(2, "0")}`),
-        previous: range(`${ppy}-${ppmStr}-01`, `${ppy}-${ppmStr}-${String(daysInMonth(ppy, ppm)).padStart(2, "0")}`),
-        granularity: "day",
-      };
-    }
+    case "this-month":
+      return { ...base, ...monthPeriod(anchor, offset) };
+    case "last-month":
+      return { ...base, ...monthPeriod(anchor, offset - 1) };
     case "4-weeks":
-      return {
-        preset,
-        current: range(addDays(anchor, -27), anchor),
-        previous: range(addDays(anchor, -55), addDays(anchor, -28)),
-        granularity: "week",
-      };
+      return { ...base, ...rollingPeriod(anchor, 28, offset, "week") };
     case "12-weeks":
-      return {
-        preset,
-        current: range(addDays(anchor, -83), anchor),
-        previous: range(addDays(anchor, -167), addDays(anchor, -84)),
-        granularity: "week",
-      };
+      return { ...base, ...rollingPeriod(anchor, 84, offset, "week") };
     case "this-year": {
-      // Same day-of-year span last year; Feb 29 falls back to Feb 28.
-      let prevEnd = `${y - 1}${anchor.slice(4)}`;
-      if (prevEnd.endsWith("02-29")) prevEnd = `${y - 1}-02-28`;
+      const [y] = anchor.split("-").map(Number);
+      const ty = y + offset;
+      const start = `${ty}-01-01`;
+      const end = offset === 0 ? anchor : `${ty}-12-31`;
+      // Same day-of-year span the year before; Feb 29 falls back to Feb 28.
+      let prevEnd = `${ty - 1}${end.slice(4)}`;
+      if (prevEnd.endsWith("02-29")) prevEnd = `${ty - 1}-02-28`;
       return {
-        preset,
-        current: range(`${y}-01-01`, anchor),
-        previous: range(`${y - 1}-01-01`, prevEnd),
+        ...base,
+        current: range(start, end),
+        previous: range(`${ty - 1}-01-01`, prevEnd),
         granularity: "month",
       };
     }
     case "all": {
       const span = daysBetween(earliest, anchor);
       return {
-        preset,
+        ...base,
+        offset: 0,
         current: range(earliest, anchor),
         previous: null,
         granularity: span > 120 ? "month" : span > 21 ? "week" : "day",
       };
     }
   }
+}
+
+/**
+ * Every period of this preset that overlaps the imported data, newest first.
+ * Drives the picker and bounds the step buttons.
+ */
+export function periodOptions(
+  preset: PeriodPreset,
+  anchor: string,
+  earliest: string,
+  limit = 260
+): { offset: number; label: string }[] {
+  if (!isSteppable(preset)) {
+    return [{ offset: 0, label: resolvePeriod(preset, anchor, earliest).current.label }];
+  }
+  const out: { offset: number; label: string }[] = [];
+  for (let offset = 0; offset > -limit; offset--) {
+    const { current } = resolvePeriod(preset, anchor, earliest, offset);
+    if (current.end < earliest) break;
+    out.push({ offset, label: current.label });
+  }
+  return out;
 }
 
 export function inRange(t: Pick<Transaction, "date">, r: DateRange): boolean {

@@ -12,7 +12,13 @@ import {
 import { structuralCategory } from "@/lib/categories";
 import { prettyDate } from "@/lib/format";
 import { parseBankCsv } from "@/lib/parseCsv";
-import { filterByRange, resolvePeriod, type PeriodPreset, PERIOD_PRESETS } from "@/lib/period";
+import {
+  filterByRange,
+  periodOptions,
+  resolvePeriod,
+  type PeriodPreset,
+  PERIOD_PRESETS,
+} from "@/lib/period";
 import { applySettlement, countShifted } from "@/lib/settlement";
 import {
   clearAll,
@@ -29,6 +35,7 @@ import {
 import type { Transaction } from "@/lib/types";
 import ChartCard from "./ChartCard";
 import PeriodFilter from "./PeriodFilter";
+import PeriodNav from "./PeriodNav";
 import PersonalPaymentsCard from "./PersonalPaymentsCard";
 import SettingsMenu from "./SettingsMenu";
 import StatTiles from "./StatTiles";
@@ -44,6 +51,9 @@ export default function Dashboard() {
   const [hydrated, setHydrated] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [preset, setPreset] = useState<PeriodPreset>("this-month");
+  // Steps backwards through history: 0 = newest period, -1 = the one before.
+  // Not persisted — opening the dashboard should always land on the present.
+  const [offset, setOffset] = useState(0);
   const [viewMode, setViewMode] = useState<ViewMode>("real");
   const fileInput = useRef<HTMLInputElement>(null);
 
@@ -69,6 +79,8 @@ export default function Dashboard() {
 
   const changePreset = useCallback((p: PeriodPreset) => {
     setPreset(p);
+    // "3 weeks back" means nothing once the period length changes.
+    setOffset(0);
     try {
       window.localStorage.setItem(PERIOD_KEY, p);
     } catch {
@@ -149,7 +161,13 @@ export default function Dashboard() {
   const period = useMemo(() => {
     const anchor = latestDate(viewTxns);
     if (!anchor) return null;
-    return resolvePeriod(preset, anchor, earliestDate(viewTxns)!);
+    return resolvePeriod(preset, anchor, earliestDate(viewTxns)!, offset);
+  }, [viewTxns, preset, offset]);
+
+  const navOptions = useMemo(() => {
+    const anchor = latestDate(viewTxns);
+    if (!anchor) return [];
+    return periodOptions(preset, anchor, earliestDate(viewTxns)!);
   }, [viewTxns, preset]);
 
   const inPeriod = useMemo(
@@ -273,6 +291,7 @@ export default function Dashboard() {
         <div className="space-y-4">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
             <PeriodFilter value={preset} onChange={changePreset} />
+            <PeriodNav options={navOptions} offset={offset} onChange={setOffset} />
             {adjusted && (
               <span
                 className="rounded-full border border-baseline px-2.5 py-1 text-xs text-ink-2"
